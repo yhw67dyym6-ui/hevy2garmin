@@ -108,6 +108,21 @@ jobs:
     defaults:
       run:
         working-directory: typescript
+    # The lock store's tests run its SQL against a real Postgres (#832).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: hevy2garmin_test
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v5
 
@@ -122,6 +137,8 @@ jobs:
         run: npm run build
 
       - name: Test
+        env:
+          H2G_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/hevy2garmin_test
         run: npm test
 
   check-universal:
@@ -167,8 +184,8 @@ jobs:
     # Job-level on purpose, not per-step. `next start` re-reads next.config.ts,
     # so setting it on the build alone leaves the server disagreeing with the
     # build it is serving and printing a standalone warning about a
-    # non-standalone build. `process.env.VERCEL` is also read at RUNTIME by
-    # app/api/toggle-autosync/route.ts, and on Vercel that variable is always
+    # non-standalone build. `process.env.VERCEL` is also read at RUNTIME by the
+    # automatic sync and the update check, and on Vercel that variable is always
     # set, so job scope is the production-faithful choice rather than a
     # convenience. Verified: vitest 213/213 and the smoke pass with it set.
     #
@@ -218,6 +235,38 @@ jobs:
           npx playwright test
         env:
           CI: "1"
+
+      - name: The public demo stores its pages and builds them again (#871)
+        # After the steps above, because it replaces the build they use.
+        env:
+          DEMO_MODE: "true"
+          # Invented, so the page where a visitor tries the demo (#910) is built. Hevy knows no such app.
+          HEVY_OAUTH_CLIENT_ID: ci-app
+          HEVY_OAUTH_CLIENT_SECRET: ci-app-has-no-secret
+          HEVY_OAUTH_APPROVED: "true"
+          PRIVACY_NOTICE_NAME: Sam Example
+          PRIVACY_NOTICE_CONTACT: privacy@example.org
+        run: npm run build && node scripts/check-demo-pages.mjs
+
+      # The demo is the first thing most people see, and no other step opens it.
+      - name: The public demo in a real browser
+        run: npm run e2e:demo
+        env:
+          CI: "1"
+          HEVY_OAUTH_CLIENT_ID: ci-app
+          HEVY_OAUTH_CLIENT_SECRET: ci-app-has-no-secret
+          HEVY_OAUTH_APPROVED: "true"
+          PRIVACY_NOTICE_NAME: Sam Example
+          PRIVACY_NOTICE_CONTACT: privacy@example.org
+
+      - name: Keep the pictures of the demo
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-pictures
+          path: web/test-results/demo/pictures
+          if-no-files-found: ignore
+          retention-days: 14
 
   check-fresh-fork-web:
     # What a forker's Vercel deploy of the Next.js dashboard gets: a strict `npm ci` (a stale
@@ -338,12 +387,12 @@ jobs:
             exit 1
           fi
 
-      - name: The web app created the ten tables itself
+      - name: The web app created the eleven tables itself
         run: |
-          for t in synced_workouts sync_log hr_cache pending_uploads platform_credentials custom_mappings app_cache synced_routines routine_schedules synced_media; do
+          for t in synced_workouts sync_log hr_cache pending_uploads platform_credentials custom_mappings app_cache synced_routines routine_schedules synced_media hevy_workouts; do
             psql "$DATABASE_URL" -tAc "SELECT to_regclass('public.$t')" | grep -qx "$t" || { echo "missing table: $t"; exit 1; }
           done
-          echo "all ten tables present"
+          echo "all eleven tables present"
 
       - name: The write must have persisted, not just returned 200
         run: |
@@ -358,8 +407,29 @@ jobs:
       # has it. Last, so the checks above see the database as the app left it;
       # the tests delete only the rows they wrote. Without TEST_DATABASE_URL
       # they skip, so an unset URL fails here rather than passing silently (#709).
-      # One file at a time: both create the schema, and two concurrent CREATE
+      # One file at a time: each creates the schema, and two concurrent CREATE
       # TABLE IF NOT EXISTS of one table can fail on a fresh database (#237).
+      # Every file named *.db.test.ts runs, so a new one cannot be left out.
       - name: The store's upserts against real Postgres
         working-directory: web
-        run: TEST_DATABASE_URL="${DATABASE_URL:?}" npx vitest run --no-file-parallelism lib/pending-store.db.test.ts lib/workout-photos.db.test.ts
+        run: TEST_DATABASE_URL="${DATABASE_URL:?}" npx vitest run --no-file-parallelism .db.test.ts
+
+      # The pages in a real browser, against rows (#881). The smoke in check-web
+      # has no database, so it cannot see a time or a filled table. After the
+      # steps above, because it adds rows and saves a profile for its own run.
+      - name: Times follow the saved zone and the sync log fits a phone
+        working-directory: web
+        run: |
+          npx playwright install --with-deps chromium
+          TEST_DATABASE_URL="${DATABASE_URL:?}" npx playwright test --config playwright.db.config.ts
+        env:
+          CI: "1"
+
+      - name: Keep the pictures that step took
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-pictures
+          path: web/test-results/db/pictures
+          if-no-files-found: ignore
+          retention-days: 14

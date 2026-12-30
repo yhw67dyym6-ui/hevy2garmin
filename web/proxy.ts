@@ -1,5 +1,6 @@
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import { countVisit } from "@/lib/visit-counter";
+import { directGarminLogin } from "./lib/direct-login-flag";
 
 /* Session verify is INLINED here (not imported from @/lib/auth) because Vercel's
    proxy bundler rejects a cross-module reference from the proxy even when the
@@ -103,7 +104,7 @@ function productionRuntime(): boolean {
 /* The README's promise (Securing the dashboard, #550): without H2G_PASSWORD the app refuses to
    serve anything but the setup page, so a public URL is never open by accident. These are the
    only paths a production deploy answers while no password or secret is configured. /api/cron
-   carries its own bearer check (#473). */
+   carries its own bearer check (#473), and /api/scheduled-sync is the timer's. */
 const UNCONFIGURED_PATHS = [
   "/setup",
   "/login",
@@ -111,6 +112,7 @@ const UNCONFIGURED_PATHS = [
   "/api/logout",
   "/api/session-epoch",
   "/api/cron",
+  "/api/scheduled-sync",
   "/api/version",
   "/api/client-error",
 ];
@@ -152,7 +154,7 @@ async function currentEpoch(origin: string): Promise<number> {
   return epochCache.n;
 }
 
-// /api/cron/* carries a bearer (Vercel Cron, the generated GitHub Actions workflow) and no
+// /api/cron/* carries a bearer (a scheduler of your own, or the Hevy webhook) and no
 // session cookie; each cron route checks CRON_SECRET itself. Gating it here 401'd every
 // scheduled sync before that check ran (#473).
 // /api/version is open on purpose (#616). It answers "which build is this deployment
@@ -161,12 +163,15 @@ async function currentEpoch(origin: string): Promise<number> {
 // commit of a public repository and reads no database and no credential.
 // /api/client-error takes the optional error reports from a visitor's browser. It forwards
 // them only when a collector is configured, always answers 204 and reads nothing.
+// /api/scheduled-sync has no public address on Vercel, where only the timer starts it, and answers 404
+// everywhere else.
 const PUBLIC_PATHS = [
   "/login",
   "/api/login",
   "/api/logout",
   "/api/session-epoch",
   "/api/cron",
+  "/api/scheduled-sync",
   "/api/version",
   "/api/client-error",
 ];
@@ -177,12 +182,15 @@ const STATIC_PREFIX = /^\/(_next|favicon|manifest|icons|robots|sitemap)/;
    every mutating /api call instead of 30 route-level checks, of which exactly
    one existed. Signing in and out stays allowed so the demo can be browsed. */
 const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const DEMO_ALLOWED = ["/api/login", "/api/logout", "/api/client-error"];
+// The try-out routes (#909) change nothing here: they write only to the visitor's own Garmin account.
+// /api/scheduled-sync answers the timer itself that a demo has nothing to do, so its runs are not listed as failed.
+const DEMO_ALLOWED = ["/api/login", "/api/logout", "/api/client-error", "/api/try", "/api/scheduled-sync"];
 // In the demo these read-only API answers are fixed sample data, so Vercel's CDN
 // can hold them and a page view need not re-invoke a function. These few are left
 // out: cron must run, session-epoch/login/logout are auth, version must stay fresh
-// so a redeploy check is not masked, and client-error only takes POSTs.
-const DEMO_UNCACHED = ["/api/cron", "/api/session-epoch", "/api/login", "/api/logout", "/api/version", "/api/client-error"];
+// so a redeploy check is not masked, client-error only takes POSTs, and an answer of
+// /api/try belongs to one visitor, so a shared copy would show it to the next one.
+const DEMO_UNCACHED = ["/api/cron", "/api/session-epoch", "/api/login", "/api/logout", "/api/version", "/api/client-error", "/api/try"];
 const DEMO_API_CDN = "max-age=21600, stale-while-revalidate=86400";
 function demoMode(): boolean {
   const v = (process.env.DEMO_MODE ?? "").trim().toLowerCase();
@@ -207,12 +215,40 @@ function demoPublicResponse(pathname: string, method: string): NextResponse {
   return res;
 }
 
-/** Gate every page + API route behind the shared-password session (mirrors auth.py).
-    When no secret/password is set: open in development, but a production deploy serves only
-    the setup and login pages until one is configured (#550). */
+/* Sign-in by a reverse proxy, for a private self-hosted copy. The reverse proxy knows who opens the page
+   and writes the name into a header (Tailscale Serve writes Tailscale-User-Login), so there is no password.
+   Both variables are needed, and then only that one user gets in. Only set them when the server listens on
+   the loopback and the reverse proxy removes this header from what a visitor sends, because anyone who
+   reaches the server directly could write the header. The proxy adds the header to every request of the
+   browser, unlike the session cookie, so a write that another site starts is refused here. */
+function proxySignIn(): { header: string; user: string } | null {
+  const header = process.env.H2G_PROXY_USER_HEADER?.trim(), user = process.env.H2G_PROXY_USER?.trim();
+  if (!header && !user) return null;
+  return { header: header ?? "", user: user ?? "" }; // one without the other lets nobody in
+}
+function proxyAdmits(req: NextRequest, { header, user }: { header: string; user: string }): boolean {
+  if (!header || !user || req.headers.get(header) !== user) return false;
+  const from = req.headers.get("sec-fetch-site");
+  return !MUTATING.has(req.method.toUpperCase()) || from === null || from === "same-origin";
+}
+
+/** With H2G_DIRECT_GARMIN_LOGIN on, a page's scripts may connect only to this server
+    (fetch, XHR, beacons, WebSockets) and its forms may post only to it. A link or another
+    navigation is not covered. The server-side half is lib/worker-block.ts. */
+export const DIRECT_LOGIN_CSP = "connect-src 'self'; form-action 'self'";
+
 export async function proxy(req: NextRequest, event?: NextFetchEvent) {
   // Optional visit counter: does nothing unless COLLECTOR_URL and COLLECTOR_TOKEN are set.
   countVisit(req, event);
+  const res = await gate(req);
+  if (directGarminLogin()) res.headers.set("Content-Security-Policy", DIRECT_LOGIN_CSP);
+  return res;
+}
+
+/** Gate every page + API route behind the shared-password session (mirrors auth.py).
+    When no secret/password is set: open in development, but a production deploy serves only
+    the setup and login pages until one is configured (#550). */
+async function gate(req: NextRequest): Promise<NextResponse> {
   const { pathname } = req.nextUrl;
   if (STATIC_PREFIX.test(pathname)) return NextResponse.next();
   // Before the auth gate on purpose: a demo with auth disabled is still read-only.
@@ -223,6 +259,11 @@ export async function proxy(req: NextRequest, event?: NextFetchEvent) {
     !DEMO_ALLOWED.some((p) => pathname === p || pathname.startsWith(`${p}/`))
   ) {
     return demoRefusal();
+  }
+  const signIn = proxySignIn();
+  if (signIn) {
+    if (pathname === "/api/version" || proxyAdmits(req, signIn)) return NextResponse.next();
+    return new NextResponse("Unauthorized", { status: 401 });
   }
   if (!authEnabled()) {
     if (!productionRuntime()) return NextResponse.next();
@@ -271,6 +312,8 @@ export async function proxy(req: NextRequest, event?: NextFetchEvent) {
   return NextResponse.redirect(url);
 }
 
+// icon.svg is the logo in the browser tab. Left out like favicon.ico, so the sign-in page has it
+// too and a page view does not run the proxy a second time for it.
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
 };

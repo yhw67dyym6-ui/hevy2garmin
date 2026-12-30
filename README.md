@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.png" width="100%" alt="hevy2garmin">
+  <img src="docs/images/banner.png" width="100%" alt="A phone with four sets checked in Hevy, and a watch that shows them as mountains. Your Hevy workouts on Garmin, with every set and your heart rate.">
 </p>
 
 <h1 align="center">hevy2garmin</h1>
@@ -8,6 +8,7 @@
   <a href="https://github.com/drkostas/hevy2garmin/actions/workflows/ci.yml"><img src="https://github.com/drkostas/hevy2garmin/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://pypi.org/project/hevy2garmin/"><img src="https://img.shields.io/pypi/v/hevy2garmin" alt="PyPI"></a>
   <a href="https://pypi.org/project/hevy2garmin/"><img src="https://img.shields.io/pypi/pyversions/hevy2garmin" alt="Python"></a>
+  <a href="https://github.com/drkostas/soma"><img src="https://img.shields.io/badge/part%20of-soma-77c8d1" alt="part of soma"></a>
 </p>
 
 > **0.12.0:** the Python dashboard is gone. The dashboard is the Next.js app in `web/` (Root Directory `web` on Vercel); the PyPI package is the CLI and is deprecated with an end date of **2026-10-31** (#515).
@@ -18,13 +19,15 @@
 </p>
 
 <p align="center">
-  <a href="https://hevy2garmin-demo.gkos.dev"><strong>Try the live demo</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://hevy-garmin-explainer.vercel.app"><strong>See how it works</strong></a>
+  hevy2garmin is part of <a href="https://github.com/drkostas/soma">soma</a>, a self-hosted dashboard for Garmin, Hevy and Strava data.
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="Dashboard" width="800">
+  <a href="https://hevy2garmin-demo.gkos.dev"><strong>Try the live demo</strong></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/start.png" alt="The start page. Each group of mountains is one workout, and snow means it is on Garmin" width="800">
 </p>
 
 > **Hevy Pro required.** The Hevy API is only available with a [Hevy Pro](https://hevyapp.com) subscription. Without it, hevy2garmin cannot access your workouts.
@@ -42,14 +45,60 @@ Hevy is great for tracking gym workouts but doesn't sync to Garmin. This tool br
 
 ## Screenshots
 
-| Workouts | Routines |
+| The start page at night | One workout |
 |----------|----------|
-| ![Workouts](docs/screenshots/workouts.png) | ![Routines](docs/screenshots/routines.png) |
-| **Heart rate timeline** | **Exercise mappings** |
-| ![Heart rate timeline](docs/screenshots/hr-chart.png) | ![Exercise mappings](docs/screenshots/mappings.png) |
+| ![The start page at night](docs/screenshots/start-night.png) | ![One workout, a mountain for each exercise](docs/screenshots/workout.png) |
+| **All workouts** | **Routines** |
+| ![All workouts, as towers of plates](docs/screenshots/workouts.png) | ![Routines](docs/screenshots/routines.png) |
+
+The pictures are drawn from your own sets. Snow on a mountain means the workout is on Garmin, yellow
+means it waits, red means it did not arrive, and a white outline is a planned routine. The website is
+light or dark like your device.
 
 These are from the [live demo](https://hevy2garmin-demo.gkos.dev), so they show the
 current dashboard with sample data.
+
+## Plan your gym workouts
+
+The page **Plan** makes two to six workouts from five questions. You say how often you train, how long, what
+you want to train more, which exercises you do not want, and the smallest weight steps in your gym. You do the
+workouts one after the other, without fixed days, so a week with fewer is no problem.
+
+![The page Plan with the next workout, each set drawn as a mountain](docs/screenshots/plan.png)
+
+Each mountain is one set, and its height is the weight. White on top means the same weight as last time, and
+yellow means more. The pale mountains behind are the other workouts of your plan. You can
+[open this page in the live demo](https://hevy2garmin-demo.gkos.dev/plan), where the person is invented.
+
+- **Weights.** They come from the last sets that you logged in Hevy.
+- **Time.** Each workout says how many minutes it takes with the warm-up and the rests. A shorter and a longer
+  version are one press away.
+- **Other sports.** Heavy leg work waits a day after a run or another sport for the legs, which is read from
+  your Garmin account.
+- **Rest.** After five weeks of training comes a lighter week.
+
+When you switch it on, the workouts stand in Hevy as routines, one for each kind of workout in three lengths.
+They get new weights after you train, when the [Hevy webhook](#syncing-on-a-hevy-webhook) or a scheduled sync
+calls your hevy2garmin, or when you open the page. A server that runs all the time can also look every few
+minutes, for example with `H2G_PLAN_EVERY_MINUTES=15`. Your own routines and your logged workouts are never
+changed.
+
+## On your phone
+
+Your hevy2garmin can stand on the home screen of your phone. It opens like an app there, without the bars
+of the browser, and every button works. It is as new as your website, so there is nothing to install again.
+
+- **Android, in Chrome.** Open your hevy2garmin, touch the menu with the three dots, then **Add to Home
+  screen** and **Install**. In some versions of Chrome the menu itself says **Install**.
+- **iPhone, in Safari.** Open your hevy2garmin, touch the three dots, then **Share**, **More** and **Add to
+  Home Screen**. On an older iPhone, **Share** is in the bar itself.
+
+[Each step has a picture here](universal/INSTALL.md#the-home-screen).
+
+It can ask you to sign in one more time. The same steps stand in the settings of your hevy2garmin.
+
+There is also an app that you install from a file, for Android and with much more work for an iPhone.
+[INSTALL.md](universal/INSTALL.md) has the steps.
 
 ## Requirements
 
@@ -91,12 +140,12 @@ Sign up at [github.com](https://github.com/signup). You'll use this to sign into
 
 Click **Continue to Dashboard**, then **Visit** to open your app. Bookmark this URL -- it's your dashboard.
 
-The setup page walks you through it: paste your Hevy API key from step 1, then enter your Garmin email and password and click **Connect**.
+The first page asks for both: click **Connect Hevy** and paste your Hevy API key from step 1, then click **Connect Garmin** and enter your Garmin email and password.
 
 - If your Garmin account **does not** have 2FA enabled, you're connected in a second. That's it.
-- If your Garmin account **has 2FA enabled**, Garmin emails you a 6-digit code. A code input appears on the page, paste the code, click **Verify**. Done.
+- If your Garmin account **has 2FA enabled**, Garmin emails you a 6-digit code. A code input appears on the page, paste the code, click **Send the code**. Done.
 
-Then click **Save & Continue**.
+When both are connected, click **Go to your workouts**.
 
 Garmin blocks automated logins from cloud servers (AWS, Azure, Vercel), so hevy2garmin routes the login through a Cloudflare Worker that runs on Cloudflare's edge network. Garmin accepts those IPs, so the whole flow happens in a single click from the dashboard -- no browser tab switching, no URL copying.
 
@@ -104,18 +153,18 @@ Garmin blocks automated logins from cloud servers (AWS, Azure, Vercel), so hevy2
 
 **Step 6: Sync your workouts**
 
-You're on the dashboard. Click **Sync All Workouts** to backfill your history. The app syncs one workout at a time (you can close the page and come back, it picks up where it left off).
+You're on the start page. Click **Sync now**, then **Send all that wait** to backfill your history. The app syncs one workout at a time (you can close the page and come back, it picks up where it left off). To see first what would go, click **Look first, send nothing**.
 
 > **EU users:** If you see an upload consent error, go to [Garmin Connect Settings](https://connect.garmin.com/modern/settings) > scroll to **Data** > enable **Device Upload**. This is a one-time Garmin GDPR requirement.
 
-To keep future workouts syncing automatically, toggle **Auto-sync** on the dashboard. The first time, it asks for a GitHub token so it can schedule the job on your fork: create one with `repo` and `workflow` scopes [here](https://github.com/settings/tokens/new?scopes=repo,workflow&description=hevy2garmin) (set **Expiration** to **No expiration** so it doesn't stop later), paste it into **Settings**, then turn **Auto-sync** on. It syncs new workouts every 2 hours.
+To keep future workouts syncing automatically, open **Settings**, switch **Sync by itself** on and click **Save settings**. From then on a timer on Vercel starts the sync every 2 hours, or as often as you choose there. It takes the workouts you finish from that moment. Older ones wait until you press **Sync now**. The free Vercel plan is enough, and you need no GitHub token for it.
 
 > **Sync timing:** hevy2garmin waits `sync.grace_period_minutes` (default 120)
 > after a workout ends before syncing it automatically, so your Garmin watch
 > activity can land first and it merges into one activity instead of creating a
-> duplicate. On Vercel the default cron runs once a day; if your plan allows,
-> lower the cron interval (e.g. every few hours) so recently-finished workouts
-> sync the same day. Manual "Sync now" always ignores the grace period.
+> duplicate. Manual "Sync now" always ignores the grace period.
+
+> **You used the older version with a GitHub token?** Then a workflow in your fork did the syncing. GitHub switches such a workflow off when a repository had no change for 60 days, and no page here told you. The timer on Vercel replaces it. Its first run goes on where the last automatic sync ended, and switches the workflow off with the token you saved, which is the same as **Disable workflow** on GitHub. **Settings** says on which day it did that. When the token is missing or no longer valid, the page says so and links to the switch. No workout is sent twice, because both ways note in your database which workout they take.
 
 **That's it.** Check [Garmin Connect](https://connect.garmin.com/modern/activities) to see your workouts with proper exercise names, sets, reps, and weights.
 
@@ -350,7 +399,7 @@ To run the image without compose, build it with `docker build -t hevy2garmin-web
 
 ### Signing in to Garmin without the Worker
 
-The setup page signs in to Garmin through the shared Cloudflare Worker, because Garmin blocks its sign-in from cloud servers. A self-hosted server on a home connection usually is not blocked. Set `H2G_DIRECT_GARMIN_LOGIN=true` and it runs the Worker's own code in its process instead (`garmin-auth/sso-local`): your email, password, two-factor code and a pasted sign-in ticket then go from your server to Garmin and nowhere else, and `GARMIN_LOGIN_WORKER_URL` is ignored. The two-factor step is held in memory between the password and the code, so this needs one long-running process, which the Docker image is; it does not work on serverless. With Docker, add it under the `web` service's `environment`.
+The setup page signs in to Garmin through the shared Cloudflare Worker, because Garmin blocks its sign-in from cloud servers. A self-hosted server on a home connection usually is not blocked. Set `H2G_DIRECT_GARMIN_LOGIN=true` and it runs the Worker's own code in its process instead (`garmin-auth/sso-local`): your email, password, two-factor code and a pasted sign-in ticket then go from your server to Garmin and nowhere else, and `GARMIN_LOGIN_WORKER_URL` is ignored. The two-factor step is held in memory between the password and the code, so this needs one long-running process, which the Docker image is; it does not work on serverless. With Docker, add it under the `web` service's `environment`. With the flag on, the server also refuses any `fetch` to a `*.workers.dev` host, including one it is redirected to, and the start-up log says `worker block active`. In the browser, a `Content-Security-Policy` header lets the pages' scripts connect, and their forms post, only to your server; it does not stop a link or another navigation.
 
 ### Under a sub-path
 
@@ -362,15 +411,28 @@ With Docker, put `H2G_BASE_PATH=/tools/hevy2garmin` in `.env` before `docker com
 
 The web app syncs when you press **Sync Now**, on its cron route, and on a Hevy webhook (`POST /api/cron/webhook` with `Authorization: Bearer <CRON_SECRET>`). The CLI is the other option: `hevy2garmin sync` from cron, with credentials saved by `hevy2garmin init`.
 
-The cron route is `GET /api/cron/sync` with the same bearer. Vercel calls it daily; a self-hosted box needs a scheduler of its own. The compose file above has one. With plain cron it is this line, with your secret written in place of `$CRON_SECRET`, because cron does not read `.env`:
+The cron route is `GET /api/cron/sync` with the same bearer. It is for a self-hosted box, which needs a scheduler of its own. On Vercel a timer in `web/vercel.json` calls `/api/scheduled-sync` instead. The compose file above has one. With plain cron it is this line, with your secret written in place of `$CRON_SECRET`, because cron does not read `.env`:
 
 ```bash
 0 */2 * * * curl -fsS -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:8096/api/cron/sync
 ```
 
-Leave `GITHUB_PAT` and `GITHUB_REPO` unset on a self-hosted box. With both set, the route hands the run to the GitHub Actions workflow on your fork instead of syncing on the server.
+The **Sync by itself** switch belongs to the timer on Vercel, so a self-hosted box does not show it. Set `H2G_SERVER_SYNC_SCHEDULE` to how often your scheduler runs, in words (`every 2 hours`), and Settings shows that instead.
 
-The dashboard's **Auto-sync** toggle and interval schedule that GitHub Actions workflow, so on a self-hosted box they change nothing. Set `H2G_SERVER_SYNC_SCHEDULE` to how often your scheduler runs, in words (`every 2 hours`): the dashboard and Settings then show that schedule in place of the toggle, the interval and the GitHub token, and **Sync all** says it runs on the server.
+### Syncing on a Hevy webhook
+
+Hevy can call the dashboard each time you save a workout, so it syncs within minutes instead of at the next scheduled run. This needs Hevy Pro and a dashboard that Hevy can reach over HTTPS.
+
+1. Go to [Hevy Settings](https://hevyapp.com/settings) > Developer > **Webhooks**.
+2. Set the URL to `https://<your-domain>/api/cron/webhook`, with your `H2G_BASE_PATH` before `/api` if you set one. Hevy does not follow redirects, so give the final address: `https`, and no trailing slash.
+3. Set **Authorization header** to `Bearer <CRON_SECRET>`, the word `Bearer` included. Hevy sends the field as the whole header, and the route answers `401` without it.
+4. Save it, then save a workout in Hevy. The dashboard's log shows `[webhook] attempt 1/3: synced "<workout name>"` once it has gone through.
+
+On a self-hosted server the route answers `200` at once and stages the sync in the background, because the watch's own activity usually reaches Garmin a few minutes after the workout is saved in Hevy. It waits `WEBHOOK_DELAY_SECONDS` (300), then tries to merge into the watch activity up to `WEBHOOK_MAX_ATTEMPTS` (3) times, `WEBHOOK_RETRY_INTERVAL_SECONDS` (600) apart. Only the last attempt uploads a new activity, so a workout with no watch recording still syncs. At most `WEBHOOK_MAX_INFLIGHT` (4) staged syncs run at once; past that a webhook is declined, still with a `200`. On Vercel the process stops at the response, so the route runs one sync inline that respects the grace period, and a workout saved moments ago usually waits for the next scheduled run.
+
+Hevy wants a `200` within 5 seconds. It retries anything else, other 2xx codes included, after 1, 5 and 15 minutes. If the last retry fails too, Hevy removes the webhook and emails you; save it again once the endpoint is fixed. A wrong **Authorization header** is the usual cause.
+
+Keep the scheduled sync running alongside the webhook. A restart drops staged syncs that have not run yet, and the next scheduled run picks those workouts up.
 
 ### Removing duplicates from intervals.icu
 
@@ -399,7 +461,7 @@ The paths inside the container are unchanged, so nothing needs moving.
 
 ### Vercel (fork-based deploy)
 
-The dashboard shows a banner when the original repo has changes your version doesn't have yet (set `H2G_UPDATE_CHECK=off` to turn it off). Its **Update now** button does what **Sync fork** does below, and needs the GitHub token saved in Settings.
+The dashboard shows a banner when the original repo has changes your version doesn't have yet (set `H2G_UPDATE_CHECK=off` to turn it off). Its **Update now** button does what **Sync fork** does below. It needs a GitHub token, which you create with the scopes `repo` and `workflow` [here](https://github.com/settings/tokens/new?scopes=repo,workflow&description=hevy2garmin) and save in Settings. Without one, follow the steps below.
 
 Your Vercel project is linked to your GitHub fork. To get the latest version:
 
@@ -505,6 +567,8 @@ or set `merge_activity_types` directly in `config.json`:
 ```
 
 ## How It Works
+
+![Three sets checked in Hevy ride to hevy2garmin, get the exercise name that Garmin uses, the heart rate and the calories, and arrive on Garmin](docs/screenshots/way.gif)
 
 1. Pulls workouts from the Hevy API
 2. Maps each exercise to a Garmin FIT SDK category and subcategory (433+ built-in mappings, plus any custom ones you add)
@@ -617,6 +681,14 @@ pip install -e ".[dev,cloud]"
 DATABASE_URL=postgresql://user:pass@localhost:5432/hevy2garmin pytest tests/ -v
 ```
 
+## Related projects
+
+- [soma](https://github.com/drkostas/soma) is a self-hosted dashboard for Garmin, Hevy and Strava data.
+- [macro-engine](https://github.com/drkostas/macro-engine) is a self-hosted nutrition tracker.
+- [garmin-auth](https://github.com/drkostas/garmin-auth) signs in to Garmin Connect and keeps the tokens fresh.
+
 ## License
 
-MIT
+GNU Affero General Public License, version 3 (`LICENSE`). You can use hevy2garmin for yourself in any way. If you change it and let other people use your version, also over a network, you give them its source.
+
+The gym planner contains parts of [Liftosaur](https://github.com/astashov/liftosaur), which has this licence, so hevy2garmin has it too. Every version before the planner stays under the MIT licence, and `LICENSE-MIT` is the notice for that code.

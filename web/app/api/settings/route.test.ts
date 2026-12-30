@@ -8,13 +8,18 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 const writes: Array<{ key: string; value: Record<string, unknown> }> = [];
+const persisted = new Map<string, Record<string, unknown>>();
 vi.mock("@/lib/db", () => {
   const tag = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const q = strings.join("?");
     if (q.startsWith("SELECT key, value FROM app_cache")) return []; // no existing config
-    if (q.startsWith("SELECT value FROM app_cache")) return [];      // saveConfigKey: no existing row
+    if (q.startsWith("SELECT value FROM app_cache")) {
+      const key = String(values[0] ?? /key = '(\w+)'/.exec(q)?.[1]);
+      return persisted.has(key) ? [{ value: persisted.get(key) }] : [];
+    }
     if (q.includes("INSERT INTO app_cache")) {
       writes.push({ key: values[0] as string, value: values[1] as Record<string, unknown> });
+      persisted.set(String(values[0]), values[1] as Record<string, unknown>);
       return [];
     }
     throw new Error("unexpected query: " + q);
@@ -23,7 +28,13 @@ vi.mock("@/lib/db", () => {
   return { getDb: () => tag };
 });
 
+const { switchedOff } = vi.hoisted(() => ({ switchedOff: vi.fn(async () => {}) }));
+vi.mock("@/lib/scheduled-sync", () => ({ autoSyncSwitchedOff: switchedOff }));
+
 import { POST } from "./route";
+import { getDb } from "@/lib/db";
+import { loadWeightUnit } from "@/lib/weight-unit-settings";
+import { convertWeightEntry, weightToKg } from "@/lib/weight-units";
 
 function req(body: unknown): Request {
   return new Request("http://h/api/settings", {
@@ -38,19 +49,43 @@ function saved(key: string): Record<string, unknown> | undefined {
 
 beforeEach(() => {
   writes.length = 0;
+  persisted.clear();
 });
 
 describe("POST /api/settings — extended config surface", () => {
+  it("round-trips the saved unit without rewriting the canonical profile", async () => {
+    persisted.set("user_profile", { weight_kg: 80 });
+    expect(await loadWeightUnit(getDb())).toBe("kg");
+    await POST(req({ display_units: { weight: "lb" } }));
+    expect(await loadWeightUnit(getDb())).toBe("lb");
+    await POST(req({ display_units: { weight: "kg" } }));
+    expect(await loadWeightUnit(getDb())).toBe("kg");
+    expect(persisted.get("user_profile")).toEqual({ weight_kg: 80 });
+  });
+  it.each(["180", "175.5", "181.25"])("reads back %s lb after saving it as kilograms", async (pounds) => {
+    await POST(req({ user_profile: { weight_kg: weightToKg(Number(pounds), "lb") }, display_units: { weight: "lb" } }));
+    const stored = persisted.get("user_profile")!.weight_kg;
+    expect(convertWeightEntry({ value: String(stored), unit: "kg" }, "lb")).toBe(pounds);
+  });
+  it.each(["lb", "kg"])("saves %s separately from canonical profile weights", async (unit) => {
+    expect((await POST(req({ display_units: { weight: unit } }))).status).toBe(200);
+    expect(saved("display_units")).toEqual({ weight: unit });
+    expect(saved("user_profile")).toBeUndefined();
+  });
+  it("rejects unsupported weight units without writing settings", async () => {
+    expect((await POST(req({ display_units: { weight: "stones" } }))).status).toBe(400);
+    expect(writes).toEqual([]);
+  });
   it("saves profile fields with validation (sex whitelist, vo2max)", async () => {
     const res = await POST(
-      req({ user_profile: { birth_year: 1994, sex: "FEMALE", vo2max: 52.34, timezone: " Europe/Athens " } }),
+      req({ user_profile: { birth_year: 1985, sex: "FEMALE", vo2max: 52.34, timezone: " Europe/Paris " } }),
     );
     expect(res.status).toBe(200);
     const p = saved("user_profile")!;
-    expect(p.birth_year).toBe(1994);
+    expect(p.birth_year).toBe(1985);
     expect(p.sex).toBe("female");
     expect(p.vo2max).toBe(52.3);
-    expect(p.timezone).toBe("Europe/Athens");
+    expect(p.timezone).toBe("Europe/Paris");
   });
 
   it("drops an out-of-whitelist sex but keeps valid siblings", async () => {
@@ -117,15 +152,15 @@ describe("timezone validation", () => {
   });
 
   it("stores a real zone", async () => {
-    const res = await POST(req({ user_profile: { timezone: "Europe/Athens" } }));
+    const res = await POST(req({ user_profile: { timezone: "Europe/Paris" } }));
     expect(res.status).toBe(200);
-    expect(writes.find((w) => w.key === "user_profile")?.value.timezone).toBe("Europe/Athens");
+    expect(writes.find((w) => w.key === "user_profile")?.value.timezone).toBe("Europe/Paris");
   });
 
   it("stores the runtime's own spelling rather than the one typed", async () => {
-    const res = await POST(req({ user_profile: { timezone: "europe/athens" } }));
+    const res = await POST(req({ user_profile: { timezone: "europe/paris" } }));
     expect(res.status).toBe(200);
-    expect(writes.find((w) => w.key === "user_profile")?.value.timezone).toBe("Europe/Athens");
+    expect(writes.find((w) => w.key === "user_profile")?.value.timezone).toBe("Europe/Paris");
   });
 
   it("still allows blank, which means keep the previous UTC behaviour", async () => {
@@ -146,7 +181,7 @@ describe("timezone validation", () => {
  * The sync start date (#647).
  *
  * Requested by a user whose whole Hevy back catalogue showed as pending,
- * because he had entered those workouts into Garmin by hand before finding the
+ * because they had entered those workouts into Garmin by hand before finding the
  * tool. A typo must be refused rather than stored, or it filters nothing and
  * looks like the setting does not work.
  */
@@ -174,5 +209,25 @@ describe("sync start date", () => {
     const res = await POST(req({ sync_window: { start_date: "" }, hr_fusion: { enabled: true } }));
     expect(res.status).toBe(200);
     expect(writes.find((w) => w.key === "sync_window")?.value.start_date).toBe("");
+  });
+});
+
+describe("automatic sync", () => {
+  beforeEach(() => switchedOff.mockClear());
+  const auto = (enabled: boolean, interval_minutes: number) => req({ auto_sync: { enabled, interval_minutes } });
+
+  it("ends what still sends, when it is switched off", async () => {
+    persisted.set("auto_sync", { enabled: true, interval_minutes: 60 });
+    expect((await POST(auto(false, 60))).status).toBe(200);
+    expect(saved("auto_sync")).toMatchObject({ enabled: false });
+    expect(switchedOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("does that only for a switch from on to off", async () => {
+    await POST(auto(false, 60));
+    await POST(auto(true, 60));
+    await POST(auto(true, 240));
+    await POST(req({ hr_fusion: { enabled: true } }));
+    expect(switchedOff).not.toHaveBeenCalled();
   });
 });

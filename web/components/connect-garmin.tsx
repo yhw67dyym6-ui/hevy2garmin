@@ -17,6 +17,10 @@ import { withBasePath } from "@/lib/base-path";
  * Credentials are forwarded to the login Worker only to obtain a token and are
  * never stored or echoed back. With `directLogin` (H2G_DIRECT_GARMIN_LOGIN, #685)
  * no Worker is involved: the server signs in to Garmin itself.
+ *
+ * With `visitor` the form belongs to the page where somebody tries the demo (#910). It asks the
+ * try-out routes, which keep the sign-in in the visitor's own browser, and it has no third mode,
+ * because a ticket would leave a token that can renew itself.
  */
 
 // The Garmin embed sign-in widget (opens in a new tab); after login the URL
@@ -41,8 +45,15 @@ function extractTicket(raw: string): string | null {
   return t.startsWith("ST-") ? t : null;
 }
 
-export function ConnectGarmin({ connected, directLogin = false }: { connected: boolean; directLogin?: boolean }) {
+/** What the form tells the page of a visitor. `ended` means that Hevy wants a new sign-in first. */
+export interface VisitorSignIn {
+  onSuccess: () => void;
+  onHevyEnded: () => void;
+}
+
+export function ConnectGarmin({ connected, directLogin = false, visitor }: { connected: boolean; directLogin?: boolean; visitor?: VisitorSignIn }) {
   const router = useRouter();
+  const routes = visitor ? { password: "/api/try/garmin", code: "/api/try/garmin/code" } : { password: "/api/garmin-login", code: "/api/garmin-login-mfa" };
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [mfaCode, setMfaCode] = useState("");
@@ -53,7 +64,7 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
   const [error, setError] = useState<string | null>(null);
   const [okMsg, setOkMsg] = useState<string | null>(null);
 
-  type Reply = { status?: string; error?: string; session_id?: string };
+  type Reply = { status?: string; error?: string; session_id?: string; code?: string };
 
   function onSuccess() {
     setPassword("");
@@ -61,8 +72,14 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
     setTicketUrl("");
     setSessionId(null);
     setManual(false);
-    setOkMsg("Garmin connected.");
+    if (visitor) return visitor.onSuccess();
+    setOkMsg("Garmin is connected.");
     router.refresh();
+  }
+
+  function onRefused(d: Reply, status: number) {
+    if (visitor && d.code === "hevy") return visitor.onHevyEnded();
+    setError(d.error ?? `Request failed (${status}).`);
   }
 
   async function startLogin(e: React.FormEvent) {
@@ -70,12 +87,12 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
     setError(null);
     setOkMsg(null);
     if (!email.trim() || !password) {
-      setError("Enter your Garmin email and password.");
+      setError("Write your Garmin email and password first.");
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch(withBasePath("/api/garmin-login"), {
+      const res = await fetch(withBasePath(routes.password), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim(), password }),
@@ -86,13 +103,14 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
       } else if (d.status === "needs_mfa") {
         setSessionId(d.session_id ?? "");
         setError(null);
+      } else if (d.status === "needs_captcha" && visitor) {
+        setError("Garmin wants to see on its own page that you are a person, and this page cannot show you that. Please try again later.");
       } else if (d.status === "needs_captcha") {
         // Garmin wants a captcha the automated flow can't clear → manual ticket.
         setManual(true);
         setError(null);
       } else {
-        if (d.status === "rate_limited") void recordCooldown();
-        setError(d.error ?? `Request failed (${res.status}).`);
+        onRefused(d, res.status);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -105,32 +123,23 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
     e.preventDefault();
     setError(null);
     if (!mfaCode.trim()) {
-      setError("Enter the verification code Garmin sent you.");
+      setError("Write the code first.");
       return;
     }
     setBusy(true);
     try {
-      const res = await fetch(withBasePath("/api/garmin-login-mfa"), {
+      const res = await fetch(withBasePath(routes.code), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sessionId, mfa_code: mfaCode.trim() }),
       });
       const d = (await res.json().catch(() => ({}))) as Reply;
       if (d.status === "connected") onSuccess();
-      else setError(d.error ?? `Request failed (${res.status}).`);
+      else onRefused(d, res.status);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
-    }
-  }
-
-  /** Best-effort record of a Garmin rate-limit cooldown. */
-  async function recordCooldown() {
-    try {
-      await fetch(withBasePath("/api/garmin-rate-limited"), { method: "POST" });
-    } catch {
-      /* best-effort */
     }
   }
 
@@ -139,7 +148,7 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
     setError(null);
     const ticket = extractTicket(ticketUrl);
     if (!ticket) {
-      setError("Paste the full URL after signing in (it contains ?ticket=ST-…).");
+      setError("Paste the whole address after you signed in. It has ?ticket=ST- in it.");
       return;
     }
     setBusy(true);
@@ -182,52 +191,42 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
     }
   }
 
-  const inputCls =
-    "w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus:border-teal focus:outline-none";
+  const said = error && (
+    <p role="alert" className="font-[650] text-alarm">
+      {error}
+    </p>
+  );
 
   // Mode 3: manual ticket-paste fallback
   if (manual) {
     return (
-      <form onSubmit={submitTicket} className="space-y-3">
-        <p className="text-xs text-text-muted">
-          Garmin needs you to sign in on its own page. Do these in order:
-        </p>
-        <ol className="ml-4 list-decimal space-y-1 text-xs text-text-secondary">
+      <form onSubmit={submitTicket} className="space-y-4">
+        <p>Garmin wants you to sign in on its own page.</p>
+        <ol className="list-decimal space-y-1.5 pl-6">
           <li>
-            <a href={GARMIN_SSO_URL} target="_blank" rel="noreferrer" className="text-teal underline">
+            <a href={GARMIN_SSO_URL} target="_blank" rel="noreferrer" className="link">
               Sign in to Garmin
             </a>{" "}
-            in the new tab (complete any verification there).
+            in the new tab.
           </li>
-          <li>When it finishes, copy the full URL from the address bar.</li>
-          <li>Paste it below and press Connect.</li>
+          <li>When it is done, copy the whole address of that tab.</li>
+          <li>Paste it here.</li>
         </ol>
         <input
           type="text"
           value={ticketUrl}
           onChange={(e) => setTicketUrl(e.target.value)}
           placeholder="https://sso.garmin.com/sso/embed?ticket=ST-…"
-          className={inputCls}
+          className="field"
           aria-label="Garmin ticket URL"
         />
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg bg-teal/20 px-4 py-2 text-sm font-medium text-teal transition-colors hover:bg-teal/30 disabled:opacity-50"
-          >
-            {busy ? "Connecting…" : "Connect"}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setManual(false); setError(null); }}
-            disabled={busy}
-            className="text-xs text-text-muted underline hover:text-text-secondary disabled:opacity-50"
-          >
-            Back to password sign-in
-          </button>
-          {error && <span className="text-xs text-danger" role="alert">{error}</span>}
-        </div>
+        <button type="submit" disabled={busy} className="btn w-full">
+          {busy ? "Connecting" : "Connect"}
+        </button>
+        {said}
+        <button type="button" onClick={() => { setManual(false); setError(null); }} disabled={busy} className="link">
+          Use the password instead
+        </button>
       </form>
     );
   }
@@ -235,79 +234,50 @@ export function ConnectGarmin({ connected, directLogin = false }: { connected: b
   // Mode 2: verification code
   if (sessionId !== null) {
     return (
-      <form onSubmit={submitMfa} className="space-y-3">
-        <p className="text-xs text-text-muted">
-          This Garmin account uses two-factor authentication. Enter the
-          verification code from your authenticator app or SMS.
-        </p>
-        <input
-          type="text"
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          value={mfaCode}
-          onChange={(e) => setMfaCode(e.target.value)}
-          placeholder="Verification code"
-          className={inputCls}
-          aria-label="Verification code"
-        />
-        <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={busy} className="rounded-lg bg-teal/20 px-4 py-2 text-sm font-medium text-teal transition-colors hover:bg-teal/30 disabled:opacity-50">
-            {busy ? "Verifying…" : "Verify code"}
-          </button>
-          <button type="button" onClick={() => { setSessionId(null); setMfaCode(""); setError(null); }} disabled={busy} className="text-xs text-text-muted underline hover:text-text-secondary disabled:opacity-50">
-            Start over
-          </button>
-          {error && <span className="text-xs text-danger" role="alert">{error}</span>}
-        </div>
+      <form onSubmit={submitMfa} className="space-y-4">
+        <label className="block">
+          <span className="mb-1.5 block">Garmin asks for a code. It is in your authenticator app, a text message or an email.</span>
+          <input type="text" inputMode="numeric" autoComplete="one-time-code" autoFocus value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="Verification code" className="field" />
+        </label>
+        <button type="submit" disabled={busy} className="btn w-full">
+          {busy ? "Trying the code" : "Send the code"}
+        </button>
+        {said}
+        <button type="button" onClick={() => { setSessionId(null); setMfaCode(""); setError(null); }} disabled={busy} className="link">
+          Start again
+        </button>
       </form>
     );
   }
 
   // Mode 1: email + password
   return (
-    <form onSubmit={startLogin} className="space-y-3">
-      <p className="text-xs text-text-muted">
-        {connected
-          ? "Garmin is connected. Sign in again to refresh the session."
-          : "Sign in with your Garmin Connect account."}
+    <form onSubmit={startLogin} className="space-y-4">
+      <input type="email" autoComplete="off" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Garmin email" className="field" aria-label="Garmin email" />
+      <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Garmin password" className="field" aria-label="Garmin password" />
+      <button type="submit" disabled={busy} className="btn w-full">
+        {busy ? "Connecting" : connected ? "Sign in again" : "Connect Garmin"}
+      </button>
+      {okMsg && <p role="status">{okMsg}</p>}
+      {said}
+      <p className="text-[15px] leading-snug text-soft">
+        {directLogin ? (
+          "This server signs in to Garmin directly, so your password stays on your server and is never stored."
+        ) : (
+          <>
+            Garmin blocks sign-in from cloud servers, so your email and password go once to a{" "}
+            <a href="https://github.com/drkostas/garmin-auth/blob/main/worker/index.js" target="_blank" rel="noreferrer" className="link">
+              Cloudflare Worker
+            </a>{" "}
+            that signs in and gives back only a token. It does not store or log your password.
+          </>
+        )}
       </p>
-      {!connected && (
-        <p className="text-xs text-text-muted">
-          {directLogin ? (
-            "This server signs in to Garmin directly, so your password stays on your server and is never stored."
-          ) : (
-            <>
-              Garmin blocks sign-in from cloud servers, so your email and password are sent once to a{" "}
-              <a
-                href="https://github.com/drkostas/garmin-auth/blob/main/worker/index.js"
-                target="_blank"
-                rel="noreferrer"
-                className="text-teal underline"
-              >
-                Cloudflare Worker
-              </a>{" "}
-              that completes the login and returns only a token. It does not store or log your password.
-            </>
-          )}
-        </p>
+      {!visitor && (
+        <button type="button" onClick={() => { setManual(true); setError(null); }} className="link text-left">
+          It does not work, sign in on Garmin&apos;s site
+        </button>
       )}
-      <input type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Garmin email" className={inputCls} aria-label="Garmin email" />
-      <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Garmin password" className={inputCls} aria-label="Garmin password" />
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" disabled={busy} className="rounded-lg bg-teal/20 px-4 py-2 text-sm font-medium text-teal transition-colors hover:bg-teal/30 disabled:opacity-50">
-          {busy ? "Connecting…" : "Connect Garmin"}
-        </button>
-        {okMsg && <span className="text-xs text-success">{okMsg}</span>}
-        {error && <span className="text-xs text-danger" role="alert">{error}</span>}
-      </div>
-      <p className="text-xs text-text-muted">
-        Two-factor accounts are supported. Having trouble, or Garmin asking for a
-        captcha?{" "}
-        <button type="button" onClick={() => { setManual(true); setError(null); }} className="text-teal underline">
-          Sign in on Garmin&apos;s site instead
-        </button>
-        .
-      </p>
     </form>
   );
 }
